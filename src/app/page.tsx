@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 
 type RubricTag = "claim" | "evidence" | "structure" | "originality";
 type DiffKind = "unchanged" | "added" | "modified" | "moved";
+type TagPolarity = "plus" | "minus" | "neutral";
 
 type ApiResult = {
   diff: {
@@ -11,6 +12,7 @@ type ApiResult = {
       kind: DiffKind;
       text: string;
       tags: RubricTag[];
+      tagImpacts: Array<{ tag: RubricTag; polarity: TagPolarity }>;
       primaryTag: RubricTag | null;
       sourceText?: string;
     }>;
@@ -19,6 +21,8 @@ type ApiResult = {
       index: number;
       intensity: number;
       tags: RubricTag[];
+      sentiment: number;
+      tagScores: Record<RubricTag, number>;
       summary: string;
     }>;
     stats: {
@@ -214,8 +218,50 @@ export default function Home() {
 }
 
 function HeatmapTab({ result }: { result: ApiResult }) {
+  const rubricOrder: RubricTag[] = ["claim", "evidence", "structure", "originality"];
+
   return (
     <div className="space-y-4">
+      <div className="rounded-lg border border-slate-200 p-3">
+        <p className="mb-2 text-sm font-medium">Rubric heatmap (chunk x metric)</p>
+        <div className="overflow-auto">
+          <table className="w-full min-w-[560px] border-collapse text-xs">
+            <thead>
+              <tr>
+                <th className="border border-slate-200 bg-slate-50 p-2 text-left">Chunk</th>
+                {rubricOrder.map((tag) => (
+                  <th key={tag} className="border border-slate-200 bg-slate-50 p-2 text-left capitalize">
+                    {tag}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {result.diff.chunks.map((chunk) => (
+                <tr key={`row-${chunk.index}`}>
+                  <td className="border border-slate-200 p-2 font-medium">#{chunk.index + 1}</td>
+                  {rubricOrder.map((tag) => (
+                    <td
+                      key={`${chunk.index}-${tag}`}
+                      className="border border-slate-200 p-2 font-semibold text-slate-900"
+                      style={{ backgroundColor: seabornCellColor(chunk.tagScores[tag]) }}
+                      title={`${tag}: ${chunk.tagScores[tag].toFixed(2)}`}
+                    >
+                      {chunk.tagScores[tag].toFixed(2)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="mt-2 flex items-center gap-2 text-[11px] text-slate-600">
+          <span>-1.0 weaker</span>
+          <div className="h-2 w-24 rounded-sm" style={{ background: "linear-gradient(to right, #d73027, #fee08b, #1a9850)" }} />
+          <span>+1.0 stronger</span>
+        </div>
+      </div>
+
       <div>
         <p className="mb-2 text-sm font-medium">Change density bar</p>
         <div className="flex h-6 items-stretch gap-1 rounded-md border border-slate-200 p-1">
@@ -225,7 +271,7 @@ function HeatmapTab({ result }: { result: ApiResult }) {
             result.diff.chunks.map((chunk) => (
               <div
                 key={chunk.index}
-                className="flex-1 rounded-sm bg-emerald-500"
+                className={`flex-1 rounded-sm ${chunk.sentiment < -0.1 ? "bg-rose-500" : "bg-emerald-500"}`}
                 style={{ opacity: 0.2 + chunk.intensity * 0.8 }}
                 title={chunk.summary}
               />
@@ -248,9 +294,19 @@ function HeatmapTab({ result }: { result: ApiResult }) {
           <div key={`${span.kind}-${idx}`} className={`rounded-md border p-2 text-sm ${kindClass(span.kind)}`}>
             <div className="mb-1 flex flex-wrap items-center gap-2 text-xs">
               <span className="rounded bg-slate-900 px-2 py-0.5 text-white">{span.kind.toUpperCase()}</span>
-              {span.tags.map((tag) => (
-                <span key={tag} className="rounded bg-white/80 px-2 py-0.5 font-semibold text-slate-800">
-                  [{tag.toUpperCase()}]
+              {span.tagImpacts.map((impact) => (
+                <span
+                  key={`${impact.tag}-${impact.polarity}`}
+                  className={`rounded px-2 py-0.5 font-semibold ${
+                    impact.polarity === "plus"
+                      ? "bg-emerald-50 text-emerald-800"
+                      : impact.polarity === "minus"
+                        ? "bg-rose-50 text-rose-800"
+                        : "bg-white/80 text-slate-800"
+                  }`}
+                >
+                  [{impact.tag.toUpperCase()}
+                  {impact.polarity === "plus" ? "+" : impact.polarity === "minus" ? "-" : "~"}]
                 </span>
               ))}
             </div>
@@ -327,4 +383,34 @@ function Stat({ label, value }: { label: string; value: number }) {
       <p className="font-semibold">{value}</p>
     </div>
   );
+}
+
+function seabornCellColor(score: number): string {
+  const clamped = Math.max(-1, Math.min(1, score));
+  if (clamped < 0) {
+    const t = clamped + 1;
+    return blendColor("#d73027", "#fee08b", t);
+  }
+  return blendColor("#fee08b", "#1a9850", clamped);
+}
+
+function blendColor(from: string, to: string, t: number): string {
+  const f = hexToRgb(from);
+  const g = hexToRgb(to);
+  const ratio = Math.max(0, Math.min(1, t));
+  const r = Math.round(f.r + (g.r - f.r) * ratio);
+  const b = Math.round(f.b + (g.b - f.b) * ratio);
+  const a = Math.round(f.g + (g.g - f.g) * ratio);
+  return `rgb(${r}, ${a}, ${b})`;
+}
+
+function hexToRgb(hex: string): { r: number; g: number; b: number } {
+  const clean = hex.replace("#", "");
+  const value = clean.length === 3 ? clean.split("").map((c) => c + c).join("") : clean;
+  const parsed = Number.parseInt(value, 16);
+  return {
+    r: (parsed >> 16) & 255,
+    g: (parsed >> 8) & 255,
+    b: parsed & 255,
+  };
 }
